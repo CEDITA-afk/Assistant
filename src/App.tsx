@@ -1289,7 +1289,8 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="space-y-3 border-t border-slate-200 dark:border-slate-800 pt-4">
+        <div className="space-y-2.5 border-t border-slate-200 dark:border-slate-800 pt-4">
+          <PWAInstallButton fullWidth />
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
@@ -1347,17 +1348,20 @@ export default function App() {
                 ))}
               </nav>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setMobileNavOpen(false);
-                setSettingsOpen(true);
-              }}
-              className="w-full flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2.5 text-xs font-medium"
-            >
-              <Lock className="h-3.5 w-3.5 text-blue-500" />
-              Sync, Valuta &amp; Cifratura
-            </button>
+            <div className="space-y-2.5">
+              <PWAInstallButton fullWidth />
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileNavOpen(false);
+                  setSettingsOpen(true);
+                }}
+                className="w-full flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2.5 text-xs font-medium"
+              >
+                <Lock className="h-3.5 w-3.5 text-blue-500" />
+                Sync, Valuta &amp; Cifratura
+              </button>
+            </div>
           </aside>
         </div>
       )}
