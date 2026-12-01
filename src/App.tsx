@@ -2,8 +2,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Activity,
+  AlertTriangle,
   Calendar,
+  Check,
   CheckSquare,
+  Copy,
+  ExternalLink,
   LayoutDashboard,
   Lock,
   Menu,
@@ -31,7 +35,10 @@ import { ScheduleView } from './components/ScheduleView';
 import { SyncSettingsModal } from './components/SyncSettingsModal';
 import { VoiceAssistantBar } from './components/VoiceAssistantBar';
 import {
+  FIREBASE_AUTH_SETTINGS_URL,
+  GCP_CREDENTIALS_URL,
   getWorkspaceAccessToken,
+  GoogleWorkspaceAuthError,
   initGoogleAuth,
   signInWithGoogleWorkspace,
   signOutGoogleWorkspace,
@@ -47,6 +54,7 @@ import {
   fetchGoogleTaskLists,
   fetchGoogleTasks,
   getSpreadsheetMetadata,
+  importAccountsAndCardsFromGoogleSheet,
   listDriveFiles,
   listGoogleSpreadsheets,
   matchDriveFilesToTask,
@@ -61,11 +69,14 @@ import {
   type GoogleTaskList,
 } from './services/googleWorkspace';
 import type {
+  AccountTransfer,
   CalendarEvent,
   ExpenseItem,
+  FinancialAccount,
   KeepNote,
   MonthlyBudget,
   NavSection,
+  PaymentCard,
   PendingConfirmation,
   Project,
   ReminderItem,
@@ -98,7 +109,7 @@ const NAV_ITEMS: Array<{
   { id: 'overview', label: 'Panoramica', shortLabel: 'Oggi', icon: <LayoutDashboard className="h-4 w-4" /> },
   { id: 'schedule', label: 'Agenda & Voce', shortLabel: 'Agenda', icon: <Calendar className="h-4 w-4" /> },
   { id: 'projects', label: 'Progetti & Task', shortLabel: 'Progetti', icon: <CheckSquare className="h-4 w-4" /> },
-  { id: 'finance', label: 'Budget & Spesa', shortLabel: 'Budget', icon: <Wallet className="h-4 w-4" /> },
+  { id: 'finance', label: 'Conti & Budget', shortLabel: 'Conti', icon: <Wallet className="h-4 w-4" /> },
   { id: 'notes', label: 'Note & Drive', shortLabel: 'Note', icon: <StickyNote className="h-4 w-4" /> },
   { id: 'fitness', label: 'Salute & Fitness', shortLabel: 'Salute', icon: <Activity className="h-4 w-4" /> },
 ];
@@ -140,6 +151,8 @@ export default function App() {
   const [voiceFeedback, setVoiceFeedback] = useState<string | null>(null);
   const [hapticBanner, setHapticBanner] = useState<string | null>(null);
   const [apiNotice, setApiNotice] = useState<{ kind: 'ok' | 'err'; msg: string } | null>(null);
+  const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
 
   // Stato Pomodoro persistente tra le schede
   const [pomMode, setPomMode] = useState<PomodoroMode>('focus');
@@ -313,6 +326,7 @@ export default function App() {
     setSigningIn(true);
     try {
       const result = await signInWithGoogleWorkspace();
+      setUnauthorizedHost(null);
       setUser(result.user);
       setHasGoogleToken(true);
       showNotice(
@@ -329,6 +343,16 @@ export default function App() {
         })
         .catch(() => {});
     } catch (err) {
+      if (
+        err instanceof GoogleWorkspaceAuthError &&
+        err.code === 'auth/unauthorized-domain'
+      ) {
+        const host =
+          err.blockedHost ||
+          (typeof window !== 'undefined' ? window.location.hostname : '');
+        setUnauthorizedHost(host || 'dominio-corrente');
+        setCopiedHost(false);
+      }
       showNotice(
         'err',
         err instanceof Error
@@ -450,15 +474,37 @@ export default function App() {
           break;
         }
         case 'expense': {
+          const isCashMention = /\b(contant[ie]|cash)\b/i.test(transcript);
+          const cashAccount = workspace.accounts.find((a) => a.type === 'cash');
+          const defaultCard = workspace.cards.find((c) => c.active);
+          const targetAccountId = isCashMention
+            ? cashAccount?.id || workspace.accounts[0]?.id
+            : defaultCard?.linkedAccountId || workspace.accounts[0]?.id;
+          const targetCardId = isCashMention ? undefined : defaultCard?.id;
+
           const newExp: ExpenseItem = {
             id: `exp-${Date.now()}`,
             description: intent.description,
             amount: intent.amount,
             category: intent.category,
             date: intent.date,
+            accountId: targetAccountId,
+            cardId: targetCardId,
           };
           setWorkspace((prev) =>
-            prev ? { ...prev, expenses: [newExp, ...prev.expenses] } : prev
+            prev
+              ? {
+                  ...prev,
+                  expenses: [newExp, ...prev.expenses],
+                  accounts: targetAccountId
+                    ? prev.accounts.map((a) =>
+                        a.id === targetAccountId
+                          ? { ...a, balance: Number((a.balance - intent.amount).toFixed(2)) }
+                          : a
+                      )
+                    : prev.accounts,
+                }
+              : prev
           );
           const amtText = formatMoney(intent.amount, currency);
           setVoiceFeedback(`Spesa registrata: ${amtText} (${intent.description})`);
@@ -860,21 +906,25 @@ export default function App() {
       return;
     }
     setPendingConfirmation({
-      title: 'Creare Registro Google Sheets?',
+      title: 'Creare Registro Google Sheets su Drive?',
       description:
-        'Verrà creato un nuovo foglio "Cadence Finance & Shopping Ledger" sul tuo Google Drive con le schede Spese, Budget e Lista Spesa.',
+        'Verrà creato un nuovo foglio "Cadence Finanze, Conti & Spesa" sul tuo Google Drive con le schede Accounts (Conti/Contanti), Cards (Carte collegate), Expenses, Transfers, Budget e Shopping.',
       confirmLabel: 'Crea Foglio Google',
       onConfirm: async () => {
         setSyncingSheets(true);
         try {
           const created = await createFinanceSpreadsheet(token);
-          await syncFinanceDataToGoogleSheet(
+          const tabs = await syncFinanceDataToGoogleSheet(
             token,
             created.spreadsheetId,
             workspace.expenses,
             workspace.budget,
-            workspace.shoppingList
+            workspace.shoppingList,
+            workspace.accounts,
+            workspace.cards,
+            workspace.transfers
           );
+          setSheetTabs(tabs);
           setWorkspace((prev) =>
             prev
               ? {
@@ -888,7 +938,7 @@ export default function App() {
               : prev
           );
           fireHaptic('taskComplete', 'Google Sheet creato e sincronizzato');
-          showNotice('ok', 'Creato e popolato il registro finanziario su Google Sheets.');
+          showNotice('ok', 'Creato e sincronizzato il foglio Conti, Carte & Budget su Drive.');
         } finally {
           setSyncingSheets(false);
         }
@@ -902,31 +952,70 @@ export default function App() {
     if (!token || !sheetId) return;
 
     setPendingConfirmation({
-      title: 'Aggiornare il registro su Google Sheets?',
-      description: `Sovrascrivere le celle in "${workspace.preferences.linkedSpreadsheetName || 'Cadence Ledger'}" con le tue spese (${workspace.expenses.length} righe), limiti budget e lista spesa (${workspace.shoppingList.length} articoli)?`,
+      title: 'Sincronizzare Conti, Carte & Spese su Google Sheets?',
+      description: `Aggiornare le schede di "${workspace.preferences.linkedSpreadsheetName || 'Cadence Finanze'}" su Google Drive con tutti i tuoi dati locali? Le eventuali schede mancanti (Accounts, Cards, Transfers) verranno create automaticamente.`,
       affectedItems: [
-        `${workspace.expenses.length} righe spese`,
-        `Limiti budget mensile (${workspace.budget.month})`,
-        `${workspace.shoppingList.length} articoli lista spesa`,
+        `${workspace.accounts.length} conti e contanti`,
+        `${workspace.cards.length} carte collegate`,
+        `${workspace.expenses.length} spese e ${workspace.transfers.length} giroconti`,
+        `Budget mensile (${workspace.budget.month}) e ${workspace.shoppingList.length} articoli spesa`,
       ],
       confirmLabel: 'Sincronizza su Google Sheets',
       onConfirm: async () => {
         setSyncingSheets(true);
         try {
-          await syncFinanceDataToGoogleSheet(
+          const tabs = await syncFinanceDataToGoogleSheet(
             token,
             sheetId,
             workspace.expenses,
             workspace.budget,
-            workspace.shoppingList
+            workspace.shoppingList,
+            workspace.accounts,
+            workspace.cards,
+            workspace.transfers
           );
+          setSheetTabs(tabs);
           fireHaptic('taskComplete', 'Sincronizzato con Google Sheets');
-          showNotice('ok', 'Foglio Google Sheets aggiornato correttamente.');
+          showNotice('ok', 'Conti, carte, spese e budget sincronizzati sul Foglio Google Drive.');
         } finally {
           setSyncingSheets(false);
         }
       },
     });
+  };
+
+  const handleImportAccountsFromSheet = async () => {
+    const token = getWorkspaceAccessToken();
+    const sheetId = workspace.preferences.linkedSpreadsheetId;
+    if (!token || !sheetId) {
+      showNotice('err', 'Collega prima un Foglio Google Drive per importare conti e carte.');
+      return;
+    }
+    setLoadingSheetGrid(true);
+    try {
+      const imported = await importAccountsAndCardsFromGoogleSheet(token, sheetId);
+      setWorkspace((prev) =>
+        prev
+          ? {
+              ...prev,
+              accounts: imported.accounts.length > 0 ? imported.accounts : prev.accounts,
+              cards: imported.cards.length > 0 ? imported.cards : prev.cards,
+            }
+          : prev
+      );
+      fireHaptic('taskComplete', 'Conti e carte importati dal Foglio');
+      showNotice(
+        'ok',
+        `Importati ${imported.accounts.length} conti e ${imported.cards.length} carte dal Foglio Google Drive.`
+      );
+    } catch (err) {
+      showNotice(
+        'err',
+        err instanceof Error ? err.message : 'Errore durante l’importazione dal Foglio.'
+      );
+    } finally {
+      setLoadingSheetGrid(false);
+    }
   };
 
   const handleRefreshDriveFiles = async (query?: string) => {
@@ -1395,6 +1484,77 @@ export default function App() {
             lastFeedback={voiceFeedback}
           />
 
+          {unauthorizedHost && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-50/90 dark:bg-amber-950/30 p-4 text-xs text-slate-800 dark:text-slate-200 space-y-2.5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      Dominio non ancora autorizzato per Google Sync (auth/unauthorized-domain)
+                    </p>
+                    <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Stai aprendo l&apos;app da{' '}
+                      <code className="rounded bg-slate-200/80 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[11px]">
+                        {unauthorizedHost}
+                      </code>
+                      . Per abilitare l&apos;accesso Google da questo indirizzo (es. GitHub Pages su Pixel Pro), aggiungi questo dominio nelle impostazioni del progetto. Nel frattempo tutte le funzioni locali restano attive offline.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUnauthorizedHost(null)}
+                  aria-label="Chiudi avviso dominio"
+                  className="rounded-md p-1 text-slate-500 hover:bg-amber-200/40 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pl-6">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(unauthorizedHost);
+                    setCopiedHost(true);
+                    window.setTimeout(() => setCopiedHost(false), 2000);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-amber-700 cursor-pointer"
+                >
+                  {copiedHost ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      Copiato
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      Copia dominio
+                    </>
+                  )}
+                </button>
+                <a
+                  href={FIREBASE_AUTH_SETTINGS_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  1. Firebase Domini autorizzati
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+                <a
+                  href={GCP_CREDENTIALS_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  2. Origini JavaScript OAuth
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+            </div>
+          )}
+
           {apiNotice && (
             <div
               className={`rounded-lg border px-4 py-2.5 text-xs font-medium ${
@@ -1651,6 +1811,9 @@ export default function App() {
               expenses={workspace.expenses}
               budget={workspace.budget}
               shoppingList={workspace.shoppingList}
+              accounts={workspace.accounts}
+              cards={workspace.cards}
+              transfers={workspace.transfers}
               currency={currency}
               isGoogleConnected={Boolean(user && hasGoogleToken)}
               linkedSpreadsheetId={workspace.preferences.linkedSpreadsheetId}
@@ -1662,31 +1825,190 @@ export default function App() {
               loadingSheetGrid={loadingSheetGrid}
               syncingSheets={syncingSheets}
               onAddExpense={(exp) => {
-                setWorkspace((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        expenses: [
-                          { ...exp, id: `exp-${Date.now()}` },
-                          ...prev.expenses,
-                        ],
-                      }
-                    : prev
-                );
+                setWorkspace((prev) => {
+                  if (!prev) return prev;
+                  const resolvedAccountId =
+                    exp.accountId ||
+                    (exp.cardId
+                      ? prev.cards.find((c) => c.id === exp.cardId)?.linkedAccountId
+                      : undefined);
+                  return {
+                    ...prev,
+                    expenses: [
+                      { ...exp, accountId: resolvedAccountId, id: `exp-${Date.now()}` },
+                      ...prev.expenses,
+                    ],
+                    accounts: resolvedAccountId
+                      ? prev.accounts.map((a) =>
+                          a.id === resolvedAccountId
+                            ? { ...a, balance: Number((a.balance - exp.amount).toFixed(2)) }
+                            : a
+                        )
+                      : prev.accounts,
+                  };
+                });
                 fireHaptic('taskComplete', `Spesa registrata: ${formatMoney(exp.amount, currency)}`);
               }}
               onDeleteExpense={(id) =>
+                setWorkspace((prev) => {
+                  if (!prev) return prev;
+                  const target = prev.expenses.find((e) => e.id === id);
+                  const refundAccId =
+                    target?.accountId ||
+                    (target?.cardId
+                      ? prev.cards.find((c) => c.id === target.cardId)?.linkedAccountId
+                      : undefined);
+                  return {
+                    ...prev,
+                    expenses: prev.expenses.filter((e) => e.id !== id),
+                    accounts:
+                      target && refundAccId
+                        ? prev.accounts.map((a) =>
+                            a.id === refundAccId
+                              ? { ...a, balance: Number((a.balance + target.amount).toFixed(2)) }
+                              : a
+                          )
+                        : prev.accounts,
+                  };
+                })
+              }
+              onUpdateBudget={(budget: MonthlyBudget) =>
+                setWorkspace((prev) => (prev ? { ...prev, budget } : prev))
+              }
+              onAddAccount={(acc: Omit<FinancialAccount, 'id'>) => {
                 setWorkspace((prev) =>
                   prev
                     ? {
                         ...prev,
-                        expenses: prev.expenses.filter((e) => e.id !== id),
+                        accounts: [...prev.accounts, { ...acc, id: `acc-${Date.now()}` }],
+                      }
+                    : prev
+                );
+                fireHaptic('taskComplete', `Conto aggiunto: ${acc.name}`);
+              }}
+              onUpdateAccount={(id, patch) => {
+                setWorkspace((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        accounts: prev.accounts.map((a) =>
+                          a.id === id ? { ...a, ...patch } : a
+                        ),
+                      }
+                    : prev
+                );
+                fireHaptic('tap', 'Saldo aggiornato');
+              }}
+              onAdjustAccountBalance={(id, delta, reason) => {
+                setWorkspace((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        accounts: prev.accounts.map((a) =>
+                          a.id === id
+                            ? { ...a, balance: Number((a.balance + delta).toFixed(2)) }
+                            : a
+                        ),
+                      }
+                    : prev
+                );
+                const sign = delta >= 0 ? '+' : '-';
+                fireHaptic(
+                  'taskComplete',
+                  `${reason || 'Saldo'}: ${sign}${formatMoney(Math.abs(delta), currency)}`
+                );
+              }}
+              onDeleteAccount={(id) =>
+                setWorkspace((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        accounts: prev.accounts.filter((a) => a.id !== id),
+                        cards: prev.cards.filter((c) => c.linkedAccountId !== id),
                       }
                     : prev
                 )
               }
-              onUpdateBudget={(budget: MonthlyBudget) =>
-                setWorkspace((prev) => (prev ? { ...prev, budget } : prev))
+              onAddCard={(card: Omit<PaymentCard, 'id'>) => {
+                setWorkspace((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        cards: [...prev.cards, { ...card, id: `crd-${Date.now()}` }],
+                      }
+                    : prev
+                );
+                fireHaptic('taskComplete', `Carta aggiunta: ${card.name}`);
+              }}
+              onUpdateCard={(id, patch) => {
+                setWorkspace((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        cards: prev.cards.map((c) =>
+                          c.id === id ? { ...c, ...patch } : c
+                        ),
+                      }
+                    : prev
+                );
+                fireHaptic('tap', 'Carta aggiornata');
+              }}
+              onDeleteCard={(id) =>
+                setWorkspace((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        cards: prev.cards.filter((c) => c.id !== id),
+                      }
+                    : prev
+                )
+              }
+              onAddTransfer={(tr: Omit<AccountTransfer, 'id'>) => {
+                setWorkspace((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        transfers: [{ ...tr, id: `trf-${Date.now()}` }, ...prev.transfers],
+                        accounts: prev.accounts.map((a) => {
+                          if (a.id === tr.fromAccountId) {
+                            return { ...a, balance: Number((a.balance - tr.amount).toFixed(2)) };
+                          }
+                          if (a.id === tr.toAccountId) {
+                            return { ...a, balance: Number((a.balance + tr.amount).toFixed(2)) };
+                          }
+                          return a;
+                        }),
+                      }
+                    : prev
+                );
+                fireHaptic('taskComplete', `Trasferimento ${formatMoney(tr.amount, currency)}`);
+              }}
+              onDeleteTransfer={(id) =>
+                setWorkspace((prev) => {
+                  if (!prev) return prev;
+                  const target = prev.transfers.find((t) => t.id === id);
+                  return {
+                    ...prev,
+                    transfers: prev.transfers.filter((t) => t.id !== id),
+                    accounts: target
+                      ? prev.accounts.map((a) => {
+                          if (a.id === target.fromAccountId) {
+                            return {
+                              ...a,
+                              balance: Number((a.balance + target.amount).toFixed(2)),
+                            };
+                          }
+                          if (a.id === target.toAccountId) {
+                            return {
+                              ...a,
+                              balance: Number((a.balance - target.amount).toFixed(2)),
+                            };
+                          }
+                          return a;
+                        })
+                      : prev.accounts,
+                  };
+                })
               }
               onAddShoppingItem={(item) => {
                 setWorkspace((prev) =>
@@ -1728,32 +2050,49 @@ export default function App() {
                     : prev
                 )
               }
-              onConvertCheckedShoppingToExpense={() => {
+              onConvertCheckedShoppingToExpense={(accountId, cardId) => {
                 const checked = workspace.shoppingList.filter((s) => s.checked);
                 if (checked.length === 0) return;
-                const total = checked.reduce((acc, s) => acc + s.estimatedPrice, 0);
-                setWorkspace((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        expenses: [
-                          {
-                            id: `exp-${Date.now()}`,
-                            description: `Spesa Supermercato (${checked.length} articoli)`,
-                            amount: Math.max(0.01, Number(total.toFixed(2))),
-                            category: 'Groceries',
-                            date: getTodayISO(),
-                          },
-                          ...prev.expenses,
-                        ],
-                        shoppingList: prev.shoppingList.filter((s) => !s.checked),
-                      }
-                    : prev
+                const total = Math.max(
+                  0.01,
+                  Number(checked.reduce((acc, s) => acc + s.estimatedPrice, 0).toFixed(2))
                 );
+                setWorkspace((prev) => {
+                  if (!prev) return prev;
+                  const resolvedAccId =
+                    accountId ||
+                    (cardId
+                      ? prev.cards.find((c) => c.id === cardId)?.linkedAccountId
+                      : prev.accounts[0]?.id);
+                  return {
+                    ...prev,
+                    expenses: [
+                      {
+                        id: `exp-${Date.now()}`,
+                        description: `Spesa Supermercato (${checked.length} articoli)`,
+                        amount: total,
+                        category: 'Groceries',
+                        date: getTodayISO(),
+                        accountId: resolvedAccId,
+                        cardId,
+                      },
+                      ...prev.expenses,
+                    ],
+                    accounts: resolvedAccId
+                      ? prev.accounts.map((a) =>
+                          a.id === resolvedAccId
+                            ? { ...a, balance: Number((a.balance - total).toFixed(2)) }
+                            : a
+                        )
+                      : prev.accounts,
+                    shoppingList: prev.shoppingList.filter((s) => !s.checked),
+                  };
+                });
                 fireHaptic('taskComplete', `Registrata spesa ${formatMoney(total, currency)}`);
               }}
               onCreateSpreadsheet={handleCreateSpreadsheet}
               onSyncToGoogleSheets={handleSyncToGoogleSheets}
+              onImportAccountsFromSheet={handleImportAccountsFromSheet}
               onRefreshSpreadsheets={handleRefreshSpreadsheets}
               onSelectSpreadsheet={handleSelectSpreadsheet}
               onReadSheetTab={handleReadSheetTab}

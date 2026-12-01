@@ -79,6 +79,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     .reduce((acc, e) => acc + e.amount, 0);
   const budgetRemaining = Math.max(0, data.budget.totalLimit - monthSpent);
   const budgetPct = Math.min(100, Math.round((monthSpent / Math.max(1, data.budget.totalLimit)) * 100));
+  const totalBalance = (data.accounts || []).reduce((acc, a) => acc + a.balance, 0);
 
   const todayHealth = data.healthLogs.find((h) => h.date === today) || {
     date: today,
@@ -155,15 +156,15 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 sm:p-4 hover:border-blue-500/50 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
-            <span className="truncate">Budget Residuo</span>
+            <span className="truncate">Conti &amp; Budget</span>
             <Wallet className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
           </div>
           <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <span className="font-mono text-xl sm:text-2xl font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-              {formatMoney(budgetRemaining, currency, 0)}
+              {formatMoney(totalBalance, currency, 0)}
             </span>
             <span className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              {budgetPct}% su {formatMoney(data.budget.totalLimit, currency, 0)}
+              budget {formatMoney(budgetRemaining, currency, 0)} ({budgetPct}%)
             </span>
           </div>
         </button>

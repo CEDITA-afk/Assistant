@@ -3,8 +3,10 @@ import {
   Bell,
   Calendar,
   CheckSquare,
+  CreditCard,
   FileText,
   FolderKanban,
+  Landmark,
   Receipt,
   Search,
   ShoppingBag,
@@ -14,6 +16,8 @@ import {
 import type { DriveFileRecord } from '../services/googleWorkspace';
 import type { CurrencyCode, NavSection, WorkspaceData } from '../types/workspace';
 import {
+  ACCOUNT_TYPE_LABELS,
+  CARD_TYPE_LABELS,
   EXPENSE_CATEGORY_LABELS,
   formatMoney,
   formatShortDateIT,
@@ -133,6 +137,35 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       }
     });
 
+    (workspace.accounts || []).forEach((acc) => {
+      const hay = `${acc.name} ${acc.institution || ''} ${acc.ibanLast4 || ''} ${ACCOUNT_TYPE_LABELS[acc.type]}`.toLowerCase();
+      if (!q || hay.includes(q)) {
+        hits.push({
+          id: `acc-${acc.id}`,
+          section: 'finance',
+          kindLabel: ACCOUNT_TYPE_LABELS[acc.type],
+          title: `${acc.name} (${formatMoney(acc.balance, currency)})`,
+          subtitle: `${acc.institution || ACCOUNT_TYPE_LABELS[acc.type]}${acc.ibanLast4 ? ` · ••${acc.ibanLast4}` : ''}`,
+          icon: <Landmark className="h-4 w-4 text-blue-500" />,
+        });
+      }
+    });
+
+    (workspace.cards || []).forEach((card) => {
+      const linked = (workspace.accounts || []).find((a) => a.id === card.linkedAccountId);
+      const hay = `${card.name} ${card.network} ${card.last4} ${CARD_TYPE_LABELS[card.cardType]} ${linked?.name || ''}`.toLowerCase();
+      if (!q || hay.includes(q)) {
+        hits.push({
+          id: `crd-${card.id}`,
+          section: 'finance',
+          kindLabel: CARD_TYPE_LABELS[card.cardType],
+          title: `${card.name} ••${card.last4}`,
+          subtitle: `${card.network}${linked ? ` · Collegata a ${linked.name}` : ''}`,
+          icon: <CreditCard className="h-4 w-4 text-emerald-500" />,
+        });
+      }
+    });
+
     workspace.expenses.forEach((exp) => {
       const catLabel = EXPENSE_CATEGORY_LABELS[exp.category] || exp.category;
       const hay = `${exp.description} ${catLabel} ${exp.date}`.toLowerCase();
@@ -205,7 +238,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                 onClose();
               }
             }}
-            placeholder="Cerca task, eventi, spese, note, articoli o file Drive..."
+            placeholder="Cerca task, eventi, conti, carte, spese, note o file Drive..."
             className="flex-1 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
           />
           <button
@@ -224,7 +257,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
             ['projects', 'Progetti & Task'],
             ['schedule', 'Agenda'],
             ['notes', 'Note & Drive'],
-            ['finance', 'Budget & Spesa'],
+            ['finance', 'Conti & Budget'],
           ] as const).map(([id, label]) => (
             <button
               key={id}

@@ -1,5 +1,7 @@
 import type {
+  AccountType,
   CalendarEvent,
+  CardType,
   CurrencyCode,
   ExpenseItem,
   KanbanColumn,
@@ -30,6 +32,20 @@ export const EXPENSE_CATEGORY_LABELS: Record<ExpenseItem['category'], string> = 
   Transit: 'Trasporti',
   Wellness: 'Salute & Sport',
   Workspace: 'Lavoro & Tech',
+};
+
+export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
+  bank: 'Conto Corrente',
+  cash: 'Contanti',
+  savings: 'Risparmio / Deposito',
+  prepaid: 'Conto Prepagato',
+};
+
+export const CARD_TYPE_LABELS: Record<CardType, string> = {
+  debit: 'Carta di Debito',
+  credit: 'Carta di Credito',
+  prepaid: 'Prepagata',
+  virtual: 'Carta Virtuale',
 };
 
 export const SHOP_CATEGORY_LABELS: Record<ShoppingItem['category'], string> = {

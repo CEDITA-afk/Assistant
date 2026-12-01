@@ -1,8 +1,14 @@
 import type {
+  AccountTransfer,
+  AccountType,
   CalendarEvent,
+  CardNetwork,
+  CardType,
   DriveAttachment,
   ExpenseItem,
+  FinancialAccount,
   MonthlyBudget,
+  PaymentCard,
   ShoppingItem,
   TaskItem,
   WorkspaceData,
@@ -579,9 +585,12 @@ export async function createFinanceSpreadsheet(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      properties: { title: 'Cadence Finance & Shopping Ledger' },
+      properties: { title: 'Cadence Finanze, Conti & Spesa' },
       sheets: [
+        { properties: { title: 'Accounts' } },
+        { properties: { title: 'Cards' } },
         { properties: { title: 'Expenses' } },
+        { properties: { title: 'Transfers' } },
         { properties: { title: 'Budget' } },
         { properties: { title: 'Shopping' } },
       ],
@@ -597,9 +606,30 @@ export async function createFinanceSpreadsheet(
       body: JSON.stringify({
         valueInputOption: 'USER_ENTERED',
         data: [
-          { range: 'Expenses!A1:E1', values: [['Date', 'Description', 'Category', 'Amount', 'Notes']] },
-          { range: 'Budget!A1:C1', values: [['Category', 'Monthly Limit', 'Month']] },
-          { range: 'Shopping!A1:E1', values: [['Item', 'Category', 'Quantity', 'Est. Price', 'Checked']] },
+          {
+            range: 'Accounts!A1:G1',
+            values: [['ID', 'Nome Conto', 'Tipo', 'Istituto', 'IBAN Ultime 4', 'Saldo', 'Note']],
+          },
+          {
+            range: 'Cards!A1:H1',
+            values: [['ID', 'Nome Carta', 'Tipo', 'Circuito', 'Ultime 4', 'Conto Collegato', 'Plafond Mensile', 'Attiva']],
+          },
+          {
+            range: 'Expenses!A1:G1',
+            values: [['Data', 'Descrizione', 'Categoria', 'Importo', 'Conto', 'Carta', 'Note']],
+          },
+          {
+            range: 'Transfers!A1:E1',
+            values: [['Data', 'Da Conto', 'A Conto', 'Importo', 'Note']],
+          },
+          {
+            range: 'Budget!A1:C1',
+            values: [['Categoria', 'Limite Mensile', 'Mese']],
+          },
+          {
+            range: 'Shopping!A1:E1',
+            values: [['Articolo', 'Categoria', 'Quantità', 'Prezzo Stimato', 'Preso']],
+          },
         ],
       }),
     }
@@ -612,45 +642,160 @@ export async function createFinanceSpreadsheet(
   };
 }
 
+async function ensureSpreadsheetTabs(
+  accessToken: string,
+  spreadsheetId: string,
+  existingTabs: string[],
+  requiredTabs: string[]
+): Promise<string[]> {
+  const existingLower = new Set(existingTabs.map((t) => t.toLowerCase()));
+  const missing = requiredTabs.filter((t) => !existingLower.has(t.toLowerCase()));
+  if (missing.length === 0) return existingTabs;
+
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requests: missing.map((title) => ({
+          addSheet: { properties: { title } },
+        })),
+      }),
+    }
+  );
+  return [...existingTabs, ...missing];
+}
+
 export async function syncFinanceDataToGoogleSheet(
   accessToken: string,
   spreadsheetId: string,
   expenses: ExpenseItem[],
   budget: MonthlyBudget,
-  shoppingList: ShoppingItem[]
-): Promise<void> {
+  shoppingList: ShoppingItem[],
+  accounts: FinancialAccount[] = [],
+  cards: PaymentCard[] = [],
+  transfers: AccountTransfer[] = []
+): Promise<string[]> {
   const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
-  const tabTitles = meta.sheets;
-  const expTab = tabTitles.find((t) => t.toLowerCase().includes('expense')) || tabTitles[0];
-  const budgetTab = tabTitles.find((t) => t.toLowerCase().includes('budget')) || tabTitles[0];
-  const shopTab = tabTitles.find((t) => t.toLowerCase().includes('shop')) || tabTitles[0];
+  const tabTitles = await ensureSpreadsheetTabs(accessToken, spreadsheetId, meta.sheets, [
+    'Accounts',
+    'Cards',
+    'Expenses',
+    'Transfers',
+    'Budget',
+    'Shopping',
+  ]);
 
-  const expenseRows = [
-    ['Date', 'Description', 'Category', 'Amount', 'Notes'],
-    ...expenses.map((e) => [e.date, e.description, e.category, e.amount, e.notes || '']),
+  const findTab = (needle: string, fallback: string) =>
+    tabTitles.find((t) => t.toLowerCase().includes(needle)) || fallback;
+
+  const accountsTab = findTab('account', 'Accounts');
+  const cardsTab = findTab('card', 'Cards');
+  const expTab = findTab('expense', 'Expenses');
+  const transfersTab = findTab('transfer', 'Transfers');
+  const budgetTab = findTab('budget', 'Budget');
+  const shopTab = findTab('shop', 'Shopping');
+
+  const accountNameById = new Map(accounts.map((a) => [a.id, a.name]));
+  const cardLabelById = new Map(
+    cards.map((c) => [c.id, `${c.name}${c.last4 ? ` ••${c.last4}` : ''}`])
+  );
+
+  const accountRows: Array<Array<string | number>> = [
+    ['ID', 'Nome Conto', 'Tipo', 'Istituto', 'IBAN Ultime 4', 'Saldo', 'Note'],
+    ...accounts.map((a) => [
+      a.id,
+      a.name,
+      a.type,
+      a.institution || '',
+      a.ibanLast4 || '',
+      Number(a.balance.toFixed(2)),
+      a.notes || '',
+    ]),
   ];
 
-  const budgetRows = [
-    ['Category', 'Monthly Limit', 'Month'],
+  const cardRows: Array<Array<string | number>> = [
+    ['ID', 'Nome Carta', 'Tipo', 'Circuito', 'Ultime 4', 'Conto Collegato', 'Plafond Mensile', 'Attiva'],
+    ...cards.map((c) => [
+      c.id,
+      c.name,
+      c.cardType,
+      c.network,
+      c.last4 || '',
+      accountNameById.get(c.linkedAccountId) || c.linkedAccountId || '',
+      c.monthlyLimit ?? '',
+      c.active ? 'Si' : 'No',
+    ]),
+  ];
+
+  const expenseRows: Array<Array<string | number>> = [
+    ['Data', 'Descrizione', 'Categoria', 'Importo', 'Conto', 'Carta', 'Note'],
+    ...expenses.map((e) => [
+      e.date,
+      e.description,
+      e.category,
+      Number(e.amount.toFixed(2)),
+      e.accountId ? accountNameById.get(e.accountId) || e.accountId : '',
+      e.cardId ? cardLabelById.get(e.cardId) || e.cardId : '',
+      e.notes || '',
+    ]),
+  ];
+
+  const transferRows: Array<Array<string | number>> = [
+    ['Data', 'Da Conto', 'A Conto', 'Importo', 'Note'],
+    ...transfers.map((tr) => [
+      tr.date,
+      accountNameById.get(tr.fromAccountId) || tr.fromAccountId,
+      accountNameById.get(tr.toAccountId) || tr.toAccountId,
+      Number(tr.amount.toFixed(2)),
+      tr.notes || '',
+    ]),
+  ];
+
+  const budgetRows: Array<Array<string | number>> = [
+    ['Categoria', 'Limite Mensile', 'Mese'],
     ...Object.entries(budget.categoryLimits).map(([cat, limit]) => [cat, limit, budget.month]),
-    ['TOTAL LIMIT', budget.totalLimit, budget.month],
+    ['LIMITE TOTALE', budget.totalLimit, budget.month],
   ];
 
-  const shoppingRows = [
-    ['Item', 'Category', 'Quantity', 'Est. Price', 'Checked'],
-    ...shoppingList.map((s) => [s.name, s.category, s.quantity, s.estimatedPrice, s.checked ? 'Yes' : 'No']),
+  const shoppingRows: Array<Array<string | number>> = [
+    ['Articolo', 'Categoria', 'Quantità', 'Prezzo Stimato', 'Preso'],
+    ...shoppingList.map((s) => [
+      s.name,
+      s.category,
+      s.quantity,
+      Number(s.estimatedPrice.toFixed(2)),
+      s.checked ? 'Si' : 'No',
+    ]),
   ];
+
+  const targetTabs = Array.from(
+    new Set([accountsTab, cardsTab, expTab, transfersTab, budgetTab, shopTab])
+  );
+
+  // Pulisce eventuali righe vecchie prima della scrittura
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchClear`,
+    accessToken,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ranges: targetTabs.map((t) => `${t}!A1:H500`),
+      }),
+    }
+  );
 
   const updates: Array<{ range: string; values: Array<Array<string | number>> }> = [
+    { range: `${accountsTab}!A1`, values: accountRows },
+    { range: `${cardsTab}!A1`, values: cardRows },
     { range: `${expTab}!A1`, values: expenseRows },
+    { range: `${transfersTab}!A1`, values: transferRows },
+    { range: `${budgetTab}!A1`, values: budgetRows },
+    { range: `${shopTab}!A1`, values: shoppingRows },
   ];
-
-  if (budgetTab !== expTab) {
-    updates.push({ range: `${budgetTab}!A1`, values: budgetRows });
-  }
-  if (shopTab !== expTab && shopTab !== budgetTab) {
-    updates.push({ range: `${shopTab}!A1`, values: shoppingRows });
-  }
 
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
@@ -664,4 +809,83 @@ export async function syncFinanceDataToGoogleSheet(
       }),
     }
   );
+
+  return tabTitles;
+}
+
+const VALID_ACCOUNT_TYPES: AccountType[] = ['bank', 'cash', 'savings', 'prepaid'];
+const VALID_CARD_TYPES: CardType[] = ['debit', 'credit', 'prepaid', 'virtual'];
+const VALID_NETWORKS: CardNetwork[] = ['Visa', 'Mastercard', 'Bancomat', 'Amex', 'Altro'];
+
+export async function importAccountsAndCardsFromGoogleSheet(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<{ accounts: FinancialAccount[]; cards: PaymentCard[] }> {
+  const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+  const accountsTab = meta.sheets.find((t) => t.toLowerCase().includes('account'));
+  const cardsTab = meta.sheets.find((t) => t.toLowerCase().includes('card'));
+
+  if (!accountsTab && !cardsTab) {
+    throw new Error(
+      'Nessuna scheda "Accounts" o "Cards" trovata nel foglio selezionato. Esegui prima una sincronizzazione.'
+    );
+  }
+
+  const accounts: FinancialAccount[] = [];
+  const palette: FinancialAccount['color'][] = ['blue', 'emerald', 'amber', 'slate'];
+
+  if (accountsTab) {
+    const rows = await readSheetRange(accessToken, spreadsheetId, `${accountsTab}!A2:G200`);
+    rows.forEach((row, idx) => {
+      const name = (row[1] || '').trim();
+      if (!name) return;
+      const rawType = (row[2] || 'bank').trim().toLowerCase() as AccountType;
+      const type: AccountType = VALID_ACCOUNT_TYPES.includes(rawType) ? rawType : 'bank';
+      const parsedBalance = parseFloat(String(row[5] || '0').replace(',', '.'));
+      accounts.push({
+        id: (row[0] || `acc-imp-${idx + 1}`).trim(),
+        name,
+        type,
+        institution: (row[3] || '').trim() || undefined,
+        ibanLast4: (row[4] || '').trim() || undefined,
+        balance: Number.isFinite(parsedBalance) ? parsedBalance : 0,
+        color: type === 'cash' ? 'emerald' : palette[idx % palette.length],
+        notes: (row[6] || '').trim() || undefined,
+      });
+    });
+  }
+
+  const accountIdByName = new Map(accounts.map((a) => [a.name.toLowerCase(), a.id]));
+  const accountIdSet = new Set(accounts.map((a) => a.id));
+
+  const cards: PaymentCard[] = [];
+  if (cardsTab) {
+    const rows = await readSheetRange(accessToken, spreadsheetId, `${cardsTab}!A2:H200`);
+    rows.forEach((row, idx) => {
+      const name = (row[1] || '').trim();
+      if (!name) return;
+      const rawType = (row[2] || 'debit').trim().toLowerCase() as CardType;
+      const cardType: CardType = VALID_CARD_TYPES.includes(rawType) ? rawType : 'debit';
+      const rawNet = (row[3] || 'Visa').trim() as CardNetwork;
+      const network: CardNetwork = VALID_NETWORKS.includes(rawNet) ? rawNet : 'Altro';
+      const rawLinked = (row[5] || '').trim();
+      const linkedAccountId = accountIdSet.has(rawLinked)
+        ? rawLinked
+        : accountIdByName.get(rawLinked.toLowerCase()) || accounts[0]?.id || '';
+      const parsedLimit = parseFloat(String(row[6] || '').replace(',', '.'));
+      const activeStr = String(row[7] || 'Si').trim().toLowerCase();
+      cards.push({
+        id: (row[0] || `crd-imp-${idx + 1}`).trim(),
+        name,
+        cardType,
+        network,
+        last4: (row[4] || '').trim().slice(-4),
+        linkedAccountId,
+        monthlyLimit: Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : undefined,
+        active: activeStr !== 'no' && activeStr !== 'false' && activeStr !== '0',
+      });
+    });
+  }
+
+  return { accounts, cards };
 }

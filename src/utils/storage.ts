@@ -1,4 +1,11 @@
-import type { HealthDayLog, Project, WorkspaceData } from '../types/workspace';
+import type {
+  AccountTransfer,
+  FinancialAccount,
+  HealthDayLog,
+  PaymentCard,
+  Project,
+  WorkspaceData,
+} from '../types/workspace';
 
 const STORAGE_KEY = 'cadence_workspace_v1';
 
@@ -75,8 +82,74 @@ export function createSeedWorkspaceData(): WorkspaceData {
     },
   ];
 
+  const accounts: FinancialAccount[] = [
+    {
+      id: 'acc-main',
+      name: 'Conto Corrente Principale',
+      type: 'bank',
+      institution: 'Banca Principale',
+      ibanLast4: '4821',
+      balance: 3420.5,
+      color: 'blue',
+      notes: 'Accredito stipendio e domiciliazioni',
+    },
+    {
+      id: 'acc-cash',
+      name: 'Portafoglio Contanti',
+      type: 'cash',
+      institution: 'Contanti',
+      balance: 145.0,
+      color: 'emerald',
+      notes: 'Contanti per piccole spese quotidiane',
+    },
+    {
+      id: 'acc-savings',
+      name: 'Conto Risparmio',
+      type: 'savings',
+      institution: 'Deposito Libero',
+      ibanLast4: '9034',
+      balance: 6200.0,
+      color: 'amber',
+      notes: 'Fondo emergenze e progetti',
+    },
+  ];
+
+  const cards: PaymentCard[] = [
+    {
+      id: 'crd-debit-1',
+      name: 'Carta di Debito Principale',
+      cardType: 'debit',
+      network: 'Mastercard',
+      last4: '7319',
+      linkedAccountId: 'acc-main',
+      monthlyLimit: 1500,
+      active: true,
+    },
+    {
+      id: 'crd-virtual-1',
+      name: 'Carta Virtuale Online',
+      cardType: 'virtual',
+      network: 'Visa',
+      last4: '2048',
+      linkedAccountId: 'acc-main',
+      monthlyLimit: 500,
+      active: true,
+    },
+  ];
+
+  const transfers: AccountTransfer[] = [
+    {
+      id: 'trf-1',
+      fromAccountId: 'acc-main',
+      toAccountId: 'acc-cash',
+      amount: 100,
+      date: formatDateOffset(-4),
+      notes: 'Prelievo ATM',
+    },
+  ];
+
   return {
-    version: 3,
+    version: 4,
     projects,
     events: [
       {
@@ -239,12 +312,12 @@ export function createSeedWorkspaceData(): WorkspaceData {
       { id: 'shp-5', name: 'Acqua Minerale Frizzante', category: 'Pantry', quantity: '6 bott.', estimatedPrice: 4.5, checked: false },
     ],
     expenses: [
-      { id: 'exp-1', description: 'Spesa Settimanale Supermercato', amount: 84.6, category: 'Groceries', date: formatDateOffset(-3) },
-      { id: 'exp-2', description: 'Ricarica Abbonamento Metro', amount: 39.0, category: 'Transit', date: formatDateOffset(-2) },
-      { id: 'exp-3', description: 'Backup Cloud & Rinnovo Dominio', amount: 22.0, category: 'Workspace', date: formatDateOffset(-2) },
-      { id: 'exp-4', description: 'Caffè Specialty & Pranzo', amount: 16.5, category: 'Dining', date: formatDateOffset(-1) },
-      { id: 'exp-5', description: 'Bolletta Luce & Fibra', amount: 108.4, category: 'Utilities', date: formatDateOffset(-1) },
-      { id: 'exp-6', description: 'Integratori & Elettroliti Palestra', amount: 19.75, category: 'Wellness', date: today },
+      { id: 'exp-1', description: 'Spesa Settimanale Supermercato', amount: 84.6, category: 'Groceries', date: formatDateOffset(-3), accountId: 'acc-main', cardId: 'crd-debit-1' },
+      { id: 'exp-2', description: 'Ricarica Abbonamento Metro', amount: 39.0, category: 'Transit', date: formatDateOffset(-2), accountId: 'acc-main', cardId: 'crd-debit-1' },
+      { id: 'exp-3', description: 'Backup Cloud & Rinnovo Dominio', amount: 22.0, category: 'Workspace', date: formatDateOffset(-2), accountId: 'acc-main', cardId: 'crd-virtual-1' },
+      { id: 'exp-4', description: 'Caffè Specialty & Pranzo', amount: 16.5, category: 'Dining', date: formatDateOffset(-1), accountId: 'acc-cash' },
+      { id: 'exp-5', description: 'Bolletta Luce & Fibra', amount: 108.4, category: 'Utilities', date: formatDateOffset(-1), accountId: 'acc-main' },
+      { id: 'exp-6', description: 'Integratori & Elettroliti Palestra', amount: 19.75, category: 'Wellness', date: today, accountId: 'acc-main', cardId: 'crd-debit-1' },
     ],
     budget: {
       month: currentMonth,
@@ -258,6 +331,9 @@ export function createSeedWorkspaceData(): WorkspaceData {
         Workspace: 400,
       },
     },
+    accounts,
+    cards,
+    transfers,
     notes: [
       {
         id: 'nt-1',
@@ -376,10 +452,20 @@ function migrateAndEnsureWorkspace(data: WorkspaceData): WorkspaceData {
         },
       ];
 
+  const accounts =
+    Array.isArray(data.accounts) && data.accounts.length > 0
+      ? data.accounts
+      : seed.accounts;
+  const cards = Array.isArray(data.cards) ? data.cards : seed.cards;
+  const transfers = Array.isArray(data.transfers) ? data.transfers : seed.transfers;
+
   return {
     ...data,
-    version: 3,
+    version: 4,
     projects,
+    accounts,
+    cards,
+    transfers,
     healthLogs,
     preferences: {
       ...seed.preferences,

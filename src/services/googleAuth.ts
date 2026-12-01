@@ -42,6 +42,31 @@ export const initGoogleAuth = (
   });
 };
 
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+export const GCP_CREDENTIALS_URL = `https://console.cloud.google.com/apis/credentials?project=${firebaseConfig.projectId}`;
+
+export class GoogleWorkspaceAuthError extends Error {
+  code: string;
+  blockedHost?: string;
+
+  constructor(message: string, code: string, blockedHost?: string) {
+    super(message);
+    this.name = 'GoogleWorkspaceAuthError';
+    this.code = code;
+    this.blockedHost = blockedHost;
+  }
+}
+
+function getFirebaseErrorCode(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err && typeof err.code === 'string') {
+    return err.code;
+  }
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const match = msg.match(/auth\/[a-z-]+/i);
+  return match ? match[0].toLowerCase() : 'auth/unknown';
+}
+
 export const signInWithGoogleWorkspace = async (): Promise<{
   user: User;
   accessToken: string;
@@ -51,10 +76,42 @@ export const signInWithGoogleWorkspace = async (): Promise<{
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
-      throw new Error('Google Workspace access token was not returned by sign-in.');
+      throw new GoogleWorkspaceAuthError(
+        'Token di accesso Google Workspace non restituito dal login.',
+        'auth/missing-access-token'
+      );
     }
     cachedAccessToken = credential.accessToken;
     return { user: result.user, accessToken: cachedAccessToken };
+  } catch (err) {
+    if (err instanceof GoogleWorkspaceAuthError) throw err;
+    const code = getFirebaseErrorCode(err);
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+
+    if (code === 'auth/unauthorized-domain') {
+      throw new GoogleWorkspaceAuthError(
+        `Dominio non autorizzato (${host || 'sconosciuto'}). Aggiungilo nei Domini autorizzati di Firebase Authentication.`,
+        code,
+        host
+      );
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new GoogleWorkspaceAuthError(
+        'Popup bloccato dal browser. Consenti i popup per questo sito e riprova.',
+        code
+      );
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new GoogleWorkspaceAuthError(
+        'Finestra di accesso Google chiusa prima del completamento.',
+        code
+      );
+    }
+
+    throw new GoogleWorkspaceAuthError(
+      err instanceof Error ? err.message : 'Accesso Google non riuscito.',
+      code
+    );
   } finally {
     isSigningIn = false;
   }

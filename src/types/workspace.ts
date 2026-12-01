@@ -81,12 +81,49 @@ export interface ShoppingItem {
   checked: boolean;
 }
 
+export type AccountType = 'bank' | 'cash' | 'savings' | 'prepaid';
+export type CardType = 'debit' | 'credit' | 'prepaid' | 'virtual';
+export type CardNetwork = 'Visa' | 'Mastercard' | 'Bancomat' | 'Amex' | 'Altro';
+
+export interface FinancialAccount {
+  id: string;
+  name: string;
+  type: AccountType;
+  institution?: string;
+  ibanLast4?: string;
+  balance: number;
+  color: 'blue' | 'emerald' | 'amber' | 'slate';
+  notes?: string;
+}
+
+export interface PaymentCard {
+  id: string;
+  name: string;
+  cardType: CardType;
+  network: CardNetwork;
+  last4: string;
+  linkedAccountId: string;
+  monthlyLimit?: number;
+  active: boolean;
+}
+
+export interface AccountTransfer {
+  id: string;
+  fromAccountId: string;
+  toAccountId: string;
+  amount: number;
+  date: string; // YYYY-MM-DD
+  notes?: string;
+}
+
 export interface ExpenseItem {
   id: string;
   description: string;
   amount: number;
   category: 'Groceries' | 'Dining' | 'Utilities' | 'Transit' | 'Wellness' | 'Workspace';
   date: string; // YYYY-MM-DD
+  accountId?: string;
+  cardId?: string;
   notes?: string;
 }
 
@@ -169,6 +206,9 @@ export interface WorkspaceData {
   shoppingList: ShoppingItem[];
   expenses: ExpenseItem[];
   budget: MonthlyBudget;
+  accounts: FinancialAccount[];
+  cards: PaymentCard[];
+  transfers: AccountTransfer[];
   notes: KeepNote[];
   healthLogs: HealthDayLog[];
   pomodoroLogs: PomodoroSessionLog[];
